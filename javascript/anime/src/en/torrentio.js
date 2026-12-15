@@ -3,8 +3,8 @@ class DefaultExtension extends MProvider {
  getHeaders(){return {};}
  getFilterList(){return [];}
  getSourcePreferences(){return ["rd","tb"].map(k=>({key:"torrentio_"+k,editTextPreference:{title:k==="rd"?"Real-Debrid manifest URL":"TorBox manifest URL",summary:"Private HTTPS Stremio manifest URL; use authorized media only",value:""}})).concat([this.option("priority","Provider priority",["Real-Debrid first","TorBox first"],["rd","tb"]),this.option("resolution","Preferred resolution",["Any","4K","1080p","720p","480p"],["any","2160","1080","720","480"]),this.option("audio","Audio preference",["Any","Subbed","Dubbed","Dual audio"],["any","sub","dub","dual"]),this.option("cache","Cache filter",["All HTTPS streams","Explicitly cached only"],["all","cached"])]);}
- option(key,title,entries,entryValues){return {key:"torrentio_"+key,listPreference:{title,summary:"",valueIndex:0,entries,entryValues}};}
- pref(key,fallback){try{return new SharedPreferences().get("torrentio_"+key)||fallback;}catch(e){return fallback;}}
+ option(key,title,entries,entryValues){return {key:"torrentio_"+key,editTextPreference:{title,summary:"Enter one of: "+entryValues.join(", "),value:entryValues[0]}};}
+ pref(key,fallback){try{const raw=new SharedPreferences().get("torrentio_"+key);const value=typeof raw==="string"?raw.trim().toLowerCase():"";const allowed={priority:["rd","tb"],resolution:["any","2160","1080","720","480"],audio:["any","sub","dub","dual"],cache:["all","cached"]};return (allowed[key]||[]).includes(value)?value:fallback;}catch(e){return fallback;}}
  async getPopular(){return {list:[],hasNextPage:false};}
  async getLatestUpdates(){return {list:[],hasNextPage:false};}
  async kitsu(path){const res=await this.client.get("https://kitsu.io/api/edge/"+path);return JSON.parse(res.body);}
