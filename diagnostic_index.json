@@ -1,0 +1,25 @@
+[
+  {
+    "name": "Torrentio Settings Test",
+    "id": 1938472612,
+    "baseUrl": "https://torrentio.strem.fun",
+    "lang": "en",
+    "typeSource": "single",
+    "iconUrl": "",
+    "dateFormat": "",
+    "dateFormatLocale": "",
+    "isNsfw": false,
+    "hasCloudflare": false,
+    "sourceCodeUrl": "https://raw.githubusercontent.com/FireEssence/dartotsu-torrentio/69e8018e3dab065616f5df6925610d96cc8b669d/javascript/anime/src/en/torrentio_settings_test.js",
+    "apiUrl": "",
+    "version": "0.0.1",
+    "isManga": false,
+    "itemType": 1,
+    "isFullData": false,
+    "appMinVerReq": "0.5.0",
+    "additionalParams": "",
+    "sourceCodeLanguage": 1,
+    "notes": "Settings-only diagnostic; no streaming or credentials.",
+    "pkgPath": "anime/src/en/torrentio_settings_test.js"
+  }
+]
