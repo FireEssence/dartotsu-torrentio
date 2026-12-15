@@ -10,16 +10,16 @@
     "dateFormatLocale": "",
     "isNsfw": false,
     "hasCloudflare": false,
-    "sourceCodeUrl": "https://raw.githubusercontent.com/FireEssence/dartotsu-torrentio/b00b61ad986266e544f22b7913423e20c27a34e2/javascript/anime/src/en/torrentio.js",
+    "sourceCodeUrl": "https://raw.githubusercontent.com/FireEssence/dartotsu-torrentio/103e6109c279e16a3d4d02cd6afc2f435073f6ab/javascript/anime/src/en/torrentio.js",
     "apiUrl": "",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
     "appMinVerReq": "0.5.0",
     "additionalParams": "",
     "sourceCodeLanguage": 1,
-    "notes": "Kitsu; provider priority, resolution and audio sorting, optional label-based cache filter.",
+    "notes": "Compatibility fix: editable text preferences with validated values.",
     "pkgPath": "anime/src/en/torrentio.js"
   }
 ]
