@@ -12,14 +12,14 @@
     "hasCloudflare": false,
     "sourceCodeUrl": "https://raw.githubusercontent.com/FireEssence/dartotsu-torrentio/main/javascript/anime/src/en/torrentio.js",
     "apiUrl": "",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
     "appMinVerReq": "0.5.0",
     "additionalParams": "",
     "sourceCodeLanguage": 1,
-    "notes": "Experimental; explicit IMDb ID search; private manifest URLs required.",
+    "notes": "Kitsu title search and episode mapping; provider compatibility experimental.",
     "pkgPath": "anime/src/en/torrentio.js"
   }
 ]
