@@ -38,6 +38,16 @@ class Tests(unittest.TestCase):
         groups=list(b.chapter_groups(decoded).values())
         self.assertEqual([g['name'] for g in groups],['Chapter 3','Volume 2','Volume 10'])
         self.assertTrue(groups[0]['files'][0][0].endswith('2.png'))
+    def test_metadata_download_url(self):
+        raw=ben({b'info':{b'name':b'Fixture.cbz',b'length':5,b'pieces':b'123'}})
+        with tempfile.TemporaryDirectory() as tmp:
+            app=b.Companion('mock-token',tmp)
+            try:
+                with patch.object(b,'request',return_value=raw) as fetch:
+                    self.assertEqual(len(app.metadata_for('123')['groups']),1)
+                fetch.assert_called_once_with('https://nyaa.si/download/123.torrent',{'nyaa.si'},max_bytes=b.MAX_TORRENT)
+            finally:
+                app.pool.shutdown()
     def test_match_must_be_unique(self):
         self.assertEqual(b.rd_files({'files':[{'id':5,'path':'/Volume.cbz','bytes':20}]},[('Book/Volume.cbz',20)]),[5])
         with self.assertRaises(b.BridgeError):b.rd_files({'files':[{'id':5,'path':'/Volume.cbz','bytes':21}]},[('Book/Volume.cbz',20)])

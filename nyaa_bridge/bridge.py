@@ -388,7 +388,7 @@ class Companion:
         with self.lock:
             cached = self.metadata.get(rid)
         if cached: return cached
-        name, digest, files, trackers = parse_torrent(request(NYAA+'/download/'+rid, {'nyaa.si'}, max_bytes=MAX_TORRENT))
+        name, digest, files, trackers = parse_torrent(request(NYAA+'/download/'+rid+'.torrent', {'nyaa.si'}, max_bytes=MAX_TORRENT))
         with self.lock:
             release = self.releases.get(rid, {})
             if release.get('hash') and digest != release['hash']:
@@ -548,7 +548,7 @@ class Handler(BaseHTTPRequestHandler):
                     rec['time']=time.monotonic(); app.sessions.move_to_end(m[1]); file=rec['pages'][index]
                     raw=file.read_bytes()
                 self.send_response(200); self.send_header('Content-Type',IMAGES[file.suffix]); self.send_header('Content-Length',str(len(raw))); self.send_header('Cache-Control','private, max-age=300'); self.end_headers(); self.wfile.write(raw); return
-            if method=='GET' and u.path=='/v1/health': return self.reply({'status':'ok','version':'0.1.0'})
+            if method=='GET' and u.path=='/v1/health': return self.reply({'status':'ok','version':'0.1.1'})
             raise BridgeError('Unknown route.',404)
         except BridgeError as e: self.reply({'error':str(e)},e.status)
         except (BrokenPipeError,ConnectionResetError): pass
