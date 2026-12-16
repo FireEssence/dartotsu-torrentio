@@ -1,4 +1,4 @@
-# Nyaa Manga (Real-Debrid) — companion v0.2.0
+# Nyaa Manga (Real-Debrid) — v0.3.0
 
 An independent Mangayomi-compatible manga source for Dartotsu 1.2.2. Use only releases you have the right to access and download. This does not change any Torrentio source or settings.
 
@@ -26,11 +26,34 @@ An independent Mangayomi-compatible manga source for Dartotsu 1.2.2. Use only re
    - **Kitsu title fallback** — `yes` or `no`.
 5. Search for an authorized manga title. Select a release, then choose an individual chapter where available. Opening the entry starts a Real-Debrid transfer for those files. If it is still preparing, wait and reopen the same entry. Do not repeatedly switch to another release while a transfer is active.
 
-On PC, download `bridge.py`, run it with Python 3.10+ in a terminal, and enter the same local address and key in Dartotsu. No external hosting is required or supported in this release. The local network is not opened to other devices.
+## Windows PC companion (phone on the same private Wi-Fi)
+
+1. Update the installed manga source in Dartotsu to **0.3.0** using the same repository URL above. It adds private-network addresses and combined chapters.
+2. Install Python 3.10+ on Windows from https://www.python.org/downloads/windows/ if needed. Open PowerShell and check `py -3 --version` (use `python --version` if you installed Python without the launcher).
+3. Download the companion into your own folder:
+
+   ```powershell
+   New-Item -ItemType Directory -Force "$HOME\NyaaManga" | Out-Null
+   Set-Location "$HOME\NyaaManga"
+   Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/FireEssence/dartotsu-torrentio/main/nyaa_bridge/bridge.py' -OutFile nyaa_bridge.py
+   ipconfig
+   ```
+
+4. Find the IPv4 address of the PC’s **active Wi-Fi or Ethernet adapter** connected to your trusted home network (e.g. `192.168.1.50`). Launch the companion with that address, substituting your own:
+
+   ```powershell
+   py -3 nyaa_bridge.py --listen 192.168.1.50
+   ```
+
+5. Enter the private Real-Debrid token on Windows. If Windows Firewall asks to allow Python, allow it only on your trusted Private network, not Public networks. Do not disable your firewall, bind to 0.0.0.0, configure router port forwarding or expose the service to the internet. The companion rejects public IP addresses and binds only to the specific address supplied. Local-network HTTP is not encrypted; use only your trusted home Wi-Fi. A private encrypted VPN is preferable on other networks. The RD token stays on the PC.
+6. Connect Android to the same network, stop the old Termux companion, and change the source's **Companion address** to the exact `http://...:8765` address shown in PowerShell. Copy the new **Companion access key** from Windows (do not share it). Keep the PC awake and the PowerShell process running while reading.
+7. Use the new **(Combined releases)** search result to merge individually listed chapter numbers. First-time indexing can take a while; retry the same result if it is pending. Individual releases are still available.
+
+If you use Dartotsu on the PC itself, no LAN mode is needed: `py -3 nyaa_bridge.py` binds to loopback and works with the default address. If the phone cannot connect, verify the PC's current IP, same trusted network, companion process and Private network firewall settings. A guest network or VPN may isolate devices. No third-party hosting is needed.
 
 ## Supported behavior
 
-- English-translated literature RSS (category `3_1`), seed/latest ordering, and Kitsu exact-title alias fallback when the direct search has no results. The browse list is release-oriented, not a unified manga catalog. RSS provides one bounded results set, and covers may be absent.
+- English-translated literature RSS (category `3_1`), seed/latest ordering and Kitsu exact-title aliases. When searching a title, **Combined releases** looks at both seed and newest feeds and up to three title aliases, then checks metadata for up to 36 confidently same-title releases, prioritizing broad chapter ranges and recent releases. It combines unique known chapter labels, prefers separately packaged chapters over unverified packs, and leaves unknown gaps/volume-only releases out rather than fabricating coverage. This is a bounded index, not a guaranteed complete catalog. A title with only volume labels can still be accessed through individual release entries; exact release matching may skip unusual naming. No Real-Debrid transfer occurs during indexing.
 - Chapter-first browsing: independently packaged chapters get canonical `Chapter N` names (including explicitly labeled decimal chapters). An archive with an explicit integer chapter range such as `ch01-10` initially exposes ten individual entries without downloading it. The first time a chapter is opened, the companion reads archive paths to verify their chapter boundaries, then serves only that chapter’s pages. Chapters in the same archive reuse the same preparation job and extracted pages during the companion session.
 - For volume-only archives without an explicit range, the initial list has a full volume entry. Opening it prepares the archive; refresh the chapter list afterward to see identifiable internal chapters. Explicit chapter-labeled folders or nested archives are supported. Numbered folders are accepted only if they unambiguously cover every chapter in an explicitly declared range with multiple pages each. Flat or ambiguous archives cannot be split reliably. If a chapter has no verified pages, refresh details to access the full archive instead. No equal-page-count guessing. Indexes live in the companion process and are lost on restart.
 - Direct Real-Debrid API magnet submission, exact selected-file matching, status polling, and link unrestriction. The user explicitly starts a transfer by opening a reading entry. Real-Debrid may return a wrapping ZIP; nested CBZ or ZIP files and loose images are supported.
@@ -40,7 +63,7 @@ On PC, download `bridge.py`, run it with Python 3.10+ in a terminal, and enter t
 
 ## Private configuration
 
-`RD_TOKEN` can be supplied by the process environment instead of using the hidden prompt. `NYAA_COMPANION_KEY` can be set to a locally generated 24–128 character URL-safe secret if you want the same extension key after restarting. Do not publish either secret in GitHub, logs or messages. The helper only binds to `127.0.0.1`, rejects browser-origin requests and validates the access key. On stop, temporary files are removed; Real-Debrid transfers remain in the account and can be managed directly there. Restarting the helper forgets job IDs, and opening the same chapter can add another transfer.
+`RD_TOKEN` can be supplied by the process environment instead of using the hidden prompt. `NYAA_COMPANION_KEY` can be set to a locally generated 24–128 character URL-safe secret if you want the same extension key after restarting. Do not publish either secret in GitHub, logs or messages. The helper binds to loopback by default, or to a specific private IPv4 address when explicitly configured with `--listen`. It rejects browser-origin requests and validates the access key. On stop, temporary files are removed; Real-Debrid transfers remain in the account and can be managed directly there. Restarting the helper forgets job IDs, and opening the same chapter can add another transfer.
 
 ## Verification and limitations
 

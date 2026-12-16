@@ -93,6 +93,44 @@ class Tests(unittest.TestCase):
                 self.assertEqual([rec['pages'][int(url.rsplit('/',1)[-1])].read_bytes()[-2:] for url in second['pages']],[b'21',b'22'])
                 self.assertEqual(sum(x.args[0]=='/torrents/addMagnet' for x in app.rd.call_args_list),1)
             finally:app.pool.shutdown()
+    def test_private_listen_addresses(self):
+        for ip in ('127.0.0.1','192.168.1.5','10.2.3.4','172.31.4.5','100.64.1.2'):
+            self.assertTrue(b.allowed_listen_ip(ip),ip)
+        for ip in ('0.0.0.0','8.8.8.8','172.32.1.1','100.128.1.1','192.168.0.999','127.0.0.2','example.org'):
+            self.assertFalse(b.allowed_listen_ip(ip),ip)
+    def test_title_matching_and_merge(self):
+        self.assertTrue(b.same_series('[Group] Test Book (ch01-62)', ['Test Book']))
+        self.assertTrue(b.same_series('Test.Book.Vol.2', ['Test Book']))
+        self.assertFalse(b.same_series('Test Book Sequel ch01-62', ['Test Book']))
+        self.assertFalse(b.same_series('Another Test Book ch01-62', ['Test Book']))
+        def record(rid,labels):
+            return rid,{'groups':b.chapter_groups([(f'Fixture/{name}.cbz',100) for name in labels]),'release':{'date':0,'seeds':10}}
+        a=record('123',['Test Book ch01-62'])
+        c=record('124',['Test Book ch63-250'])
+        separate=record('125',['Test Book Chapter 20'])
+        merged=b.merge_series([a,c,separate],{})
+        self.assertEqual(len(merged),250)
+        self.assertEqual(merged[0]['name'],'Chapter 250')
+        self.assertTrue(next(e for e in merged if e['name']=='Chapter 20')['url'].startswith('nyaa:125:'))
+        self.assertEqual(merged[-1]['name'],'Chapter 1')
+    def test_series_index_avoids_rd_and_unrelated_releases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app=b.Companion('mock-token',tmp)
+            def release(rid,title,seeds):return {'id':rid,'title':title,'date':0,'seeds':seeds,'cover':'','size':'10 MiB'}
+            a=release('123','Test Book ch01-62',20); c=release('124','Test Book ch63-250',5); bad=release('125','Test Book Sequel ch01-62',99)
+            app.nyaa_search=Mock(side_effect=lambda q,sort:[a,bad] if sort=='seeds' else [c,bad])
+            app.kitsu_aliases=Mock(return_value=([],''));app.rd=Mock(side_effect=AssertionError('unexpected RD request'))
+            def metadata(rid):
+                self.assertIn(rid,('123','124'));r=a if rid=='123' else c
+                return {'groups':b.chapter_groups([(r['title']+'.cbz',100)]),'release':r}
+            app.metadata_for=Mock(side_effect=metadata)
+            try:
+                results=app.search('Test Book','seeds',False)
+                self.assertEqual(results['list'][0]['link'],'series:Test%20Book')
+                merged=app.series('Test Book',False)
+                self.assertEqual(merged['status'],'ready');self.assertEqual(len(merged['chapters']),250)
+                app.rd.assert_not_called()
+            finally:app.pool.shutdown();app.series_pool.shutdown()
     def test_match_must_be_unique(self):
         self.assertEqual(b.rd_files({'files':[{'id':5,'path':'/Volume.cbz','bytes':20}]},[('Book/Volume.cbz',20)]),[5])
         with self.assertRaises(b.BridgeError):b.rd_files({'files':[{'id':5,'path':'/Volume.cbz','bytes':21}]},[('Book/Volume.cbz',20)])

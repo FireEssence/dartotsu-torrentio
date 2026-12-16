@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Private loopback companion for Nyaa Manga. Only use content you may access."""
+"""Private manga companion for Nyaa Manga. Only use content you may access."""
 import argparse
 import concurrent.futures
 import email.utils
 import getpass
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -440,6 +441,66 @@ class Extractor:
         return [file for _, file in self.named_result()]
 
 
+# Windows/Android peer addresses are intentionally restricted to a local subnet
+# or a private Tailscale/CGNAT peer. Never listen on all interfaces or a public IP.
+def allowed_listen_ip(value):
+    try: address=ipaddress.IPv4Address(value)
+    except ipaddress.AddressValueError: return False
+    return address==ipaddress.IPv4Address('127.0.0.1') or any(address in ipaddress.IPv4Network(network) for network in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','100.64.0.0/10'))
+
+
+def normalized_title(value):
+    return re.sub(r'[^\w]+',' ',value.casefold().replace('_',' ')).strip()
+
+
+def same_series(release_title, titles):
+    # Strip front release-group tags only; require a title prefix followed by
+    # chapter/volume/release syntax, not a sequel/spin-off subtitle.
+    name=re.sub(r'^(?:\s*\[[^\]]{1,100}\])+\s*','',release_title)
+    full=normalized_title(name)
+    for title in titles:
+        base=normalized_title(title)
+        if not base or (len(base)<2): continue
+        if full==base: return True
+        if not full.startswith(base+' '): continue
+        rest=full[len(base)+1:]
+        if re.match(r'^(?:(?:chapters?|chaps?|chs?|c|volumes?|vols?|v)\s*\d|(?:complete|completed|digital|official|english|manga|cbz|zip|collection)\b)',rest): return True
+    return False
+
+
+def candidate_priority(item):
+    match=CH_RANGE.search(item['title'])
+    coverage=1
+    if match:
+        try: coverage=min(500,max(1,int(float(match[2]))-int(float(match[1]))+1))
+        except ValueError: pass
+    return (coverage,item.get('seeds',0),item.get('date',0))
+
+
+def merge_series(records, indexes):
+    """Keep one candidate per labeled chapter; prefer explicit single files.
+
+    Only metadata is inspected here. Opening a chapter retains its original
+    release ID and only then starts a Real-Debrid job.
+    """
+    winners={}
+    for rid, meta in records:
+        groups=meta['groups']
+        entries=reading_entries(groups,{key:indexes[(rid,key)] for key in groups if (rid,key) in indexes})
+        for key, entry in entries.items():
+            if not re.fullmatch(r'Chapter \d+(?:\.\d+)?',entry['name']): continue
+            number=entry['name'].split(' ',1)[1]
+            group=groups[entry['group']]
+            if not 0<group['size']<=MAX_DOWNLOAD: continue
+            release=meta['release']
+            verified=entry['chapter'] is None or (rid,entry['group']) in indexes
+            rank=(entry['chapter'] is None,verified,-group['size'],release.get('seeds',0),release.get('date',0))
+            current=winners.get(number)
+            if current is None or rank>current[0]:
+                winners[number]=(rank,{'name':'Chapter '+number,'url':f'nyaa:{rid}:{key}','dateUpload':str(release.get('date',0))})
+    return [v[1] for n,v in sorted(winners.items(),key=lambda item:float(item[0]),reverse=True)]
+
+
 class Companion:
     def __init__(self, token, cache):
         self.token, self.cache = token, Path(cache)
@@ -451,6 +512,8 @@ class Companion:
         self.torrents = {}
         self.lock = threading.RLock()
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+        self.series_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self.series_jobs = OrderedDict()
         self.stop = threading.Event()
 
     def rd(self, path, fields=None):
@@ -490,7 +553,73 @@ class Companion:
             for r in entries:
                 self.releases[r['id']] = r
             while len(self.releases)>500: self.releases.popitem(last=False)
-        return {'list':[{'name':r['title'],'link':'nyaa:'+r['id'],'imageUrl':r['cover'],'description':f"{r['size']} • {r['seeds']} seeders"} for r in entries], 'hasNextPage':False}
+        results=[{'name':r['title'],'link':'nyaa:'+r['id'],'imageUrl':r['cover'],'description':f"{r['size']} • {r['seeds']} seeders"} for r in entries]
+        if q and entries:
+            results.insert(0,{'name':q+' (Combined releases)','link':'series:'+urllib.parse.quote(q,safe=''),'imageUrl':'','description':'Combine identifiable chapters from matching release metadata.'})
+        return {'list':results, 'hasNextPage':False}
+
+    def index_series(self,q,aliases):
+        titles=[q]; cover=''
+        if aliases:
+            try:
+                alternates, cover=self.kitsu_aliases(q)
+                titles=list(dict.fromkeys([q]+alternates))[:3]
+            except BridgeError: pass
+        feeds={}; failed=0
+        for title in titles:
+            if self.stop.is_set(): raise BridgeError('Companion stopped.')
+            for sort in ('seeds','latest'):
+                try:
+                    for release in self.nyaa_search(title,sort):
+                        if same_series(release['title'],titles): feeds[release['id']]=release
+                except BridgeError: failed+=1
+        if not feeds: raise BridgeError('No confident same-title matches found. Open an individual release from search instead.')
+        choices=[]; seen=set()
+        # Inspect broad chapter packs as well as recent and well-seeded results.
+        for ordered,limit in [(sorted(feeds.values(),key=candidate_priority,reverse=True),18),(sorted(feeds.values(),key=lambda x:x['date'],reverse=True),10),(sorted(feeds.values(),key=lambda x:x['seeds'],reverse=True),8)]:
+            count=0
+            for release in ordered:
+                if release['id'] in seen: continue
+                seen.add(release['id']);choices.append(release);count+=1
+                if count>=limit: break
+        with self.lock:
+            for release in choices: self.releases[release['id']]=release
+            while len(self.releases)>500: self.releases.popitem(last=False)
+        def inspect(release):
+            if self.stop.is_set(): return None
+            try:return release['id'],self.metadata_for(release['id'])
+            except BridgeError:return None
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            records=list(pool.map(inspect,choices))
+        good=[record for record in records if record is not None]
+        if not good: raise BridgeError('Could not load matching release metadata. Try an individual release.')
+        return {'records':good,'total':len(feeds),'inspected':len(choices),'failed':failed+len(records)-len(good),'cover':cover if isinstance(cover,str) and cover.startswith('https://') else ''}
+
+    def series(self,q,aliases=True):
+        if not q or len(q)>200: raise BridgeError('Invalid series title.')
+        key=(q.casefold(),aliases)
+        with self.lock:
+            now=time.monotonic()
+            record=self.series_jobs.get(key)
+            if record and record[1].done() and now-record[0]>300:
+                self.series_jobs.pop(key,None);record=None
+            if record is None:
+                if any(not job.done() for _,job in self.series_jobs.values()): raise BridgeError('Another chapter list is being indexed. Wait briefly and retry.',429)
+                record=(now,self.series_pool.submit(self.index_series,q,aliases))
+                self.series_jobs[key]=record
+                while len(self.series_jobs)>8: self.series_jobs.popitem(last=False)
+            job=record[1]
+        try: result=job.result(timeout=7)
+        except concurrent.futures.TimeoutError: return {'status':'pending'}
+        except BridgeError:
+            with self.lock: self.series_jobs.pop(key,None)
+            raise
+        except Exception:
+            with self.lock: self.series_jobs.pop(key,None)
+            raise BridgeError('Could not index releases. Try an individual release.',502) from None
+        with self.lock: chapters=merge_series(result['records'],self.indexes)
+        if not chapters: raise BridgeError('No individually identifiable chapters found. Choose a volume release and refresh it after indexing.')
+        return {'status':'ready','name':q+' (Combined releases)','imageUrl':result['cover'],'description':f"Found {len(chapters)} identifiable chapters from {len(result['records'])} matching releases ({result['total']} candidates). Missing or unlabelled chapters are not fabricated; the search is bounded and not guaranteed complete. Open a chapter to prepare its selected archive.",'chapters':chapters}
 
     def metadata_for(self, rid):
         with self.lock:
@@ -664,6 +793,9 @@ class Handler(BaseHTTPRequestHandler):
                 query=q.get('q',[''])[0].strip()
                 if len(query)>200: raise BridgeError('Search title is too long.')
                 return self.reply(app.search(query,q.get('sort',['seeds'])[0],q.get('aliases',['yes'])[0]=='yes'))
+            if method=='GET' and u.path=='/v1/series':
+                q=urllib.parse.parse_qs(u.query,keep_blank_values=True)
+                return self.reply(app.series(q.get('q',[''])[0].strip(),q.get('aliases',['yes'])[0]=='yes'))
             m=re.fullmatch(r'/v1/release/(\d{1,12})',u.path)
             if method=='GET' and m: return self.reply(app.details(m[1]))
             m=re.fullmatch(r'/v1/read/(\d{1,12})/([a-f0-9]{16})',u.path)
@@ -681,7 +813,7 @@ class Handler(BaseHTTPRequestHandler):
                     rec['time']=time.monotonic(); app.sessions.move_to_end(m[1]); file=rec['pages'][index]
                     raw=file.read_bytes()
                 self.send_response(200); self.send_header('Content-Type',IMAGES[file.suffix]); self.send_header('Content-Length',str(len(raw))); self.send_header('Cache-Control','private, max-age=300'); self.end_headers(); self.wfile.write(raw); return
-            if method=='GET' and u.path=='/v1/health': return self.reply({'status':'ok','version':'0.2.0'})
+            if method=='GET' and u.path=='/v1/health': return self.reply({'status':'ok','version':'0.3.0'})
             raise BridgeError('Unknown route.',404)
         except BridgeError as e: self.reply({'error':str(e)},e.status)
         except (BrokenPipeError,ConnectionResetError): pass
@@ -691,19 +823,23 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port',type=int,default=8765)
+    parser.add_argument('--listen',default='127.0.0.1',help='Bind to a specific private IPv4 address (loopback by default). Only use a trusted LAN or encrypted private VPN.')
     args=parser.parse_args()
     if not 1<=args.port<=65535: parser.error('Port must be between 1 and 65535.')
+    if not allowed_listen_ip(args.listen): parser.error('Listen address must be 127.0.0.1 or a specific private IPv4 address. Do not expose this service publicly.')
     token=os.environ.get('RD_TOKEN') or getpass.getpass('Real-Debrid API token (private): ').strip()
     if not token or any(c.isspace() for c in token): parser.error('A valid nonempty API token is required.')
     key=os.environ.get('NYAA_COMPANION_KEY') or secrets.token_urlsafe(32)
     if not re.fullmatch(r'[A-Za-z0-9_-]{24,128}',key): parser.error('Companion access key must be 24–128 URL-safe characters.')
     with tempfile.TemporaryDirectory(prefix='nyaa-manga-') as cache:
         app=Companion(token,cache)
-        server=ThreadingHTTPServer(('127.0.0.1',args.port),Handler)
+        server=ThreadingHTTPServer((args.listen,args.port),Handler)
         server.app=app; server.key=key
-        server.allowed_hosts={f'127.0.0.1:{args.port}',f'localhost:{args.port}'}
+        server.allowed_hosts={f'{args.listen}:{args.port}'}
+        if args.listen=='127.0.0.1': server.allowed_hosts.add(f'localhost:{args.port}')
+        else: print('Private network mode: use a trusted Wi-Fi or encrypted VPN only. Do not forward this port publicly.',flush=True)
         print('Nyaa Manga companion is running. Keep this terminal open.',flush=True)
-        print(f'Companion address: http://127.0.0.1:{args.port}\nCompanion access key: {key}',flush=True)
+        print(f'Companion address: http://{args.listen}:{args.port}\nCompanion access key: {key}',flush=True)
         try: server.serve_forever()
         except KeyboardInterrupt: pass
         finally:
@@ -711,5 +847,6 @@ def main():
             # No persistent background process on stop; current RD transfers remain in the account.
             app.stop.set()
             app.pool.shutdown(wait=True,cancel_futures=True)
+            app.series_pool.shutdown(wait=True,cancel_futures=True)
 
 if __name__=='__main__': main()
