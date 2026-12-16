@@ -1,0 +1,25 @@
+[
+  {
+    "name": "Nyaa Manga (Real-Debrid)",
+    "id": 1938472620,
+    "baseUrl": "https://nyaa.si",
+    "lang": "en",
+    "typeSource": "single",
+    "iconUrl": "",
+    "dateFormat": "",
+    "dateFormatLocale": "",
+    "isNsfw": false,
+    "hasCloudflare": false,
+    "sourceCodeUrl": "https://raw.githubusercontent.com/FireEssence/dartotsu-torrentio/refs/heads/main/javascript/manga/src/en/nyaa_rd.js",
+    "apiUrl": "",
+    "version": "0.1.0",
+    "isManga": true,
+    "itemType": 0,
+    "isFullData": false,
+    "appMinVerReq": "0.5.0",
+    "additionalParams": "",
+    "sourceCodeLanguage": 1,
+    "notes": "Experimental: private companion required. ZIP/CBZ and loose images; authorized content only.",
+    "pkgPath": "manga/src/en/nyaa_rd.js"
+  }
+]
