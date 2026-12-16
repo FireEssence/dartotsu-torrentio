@@ -223,6 +223,105 @@ def parse_torrent(data):
         raise BridgeError('Nyaa torrent descriptor is invalid or unsupported.', 502) from None
 
 
+# Chapter labels are explicit: never divide an unlabelled volume by page count.
+CH_MARK = r'(?<![A-Za-z0-9])(?:chapters?|chaps?|chs?|c)[\s._-]*'
+CH_NUM = r'\d{1,5}(?:\.\d{1,3})?'
+CH_RANGE = re.compile(CH_MARK + '(' + CH_NUM + r')\s*(?:[-–—~]|\bto\b)\s*(?:(?:chapters?|chaps?|chs?|c)[\s._-]*)?(' + CH_NUM + r')(?!\d|\.\d)', re.I)
+CH_SINGLE = re.compile(CH_MARK + '(' + CH_NUM + r')(?![\d]|\.\d)', re.I)
+MAX_RANGE = 250
+
+
+def normal_chapter(value):
+    left, _, right = str(value).partition('.')
+    right = right.rstrip('0')
+    return str(int(left)) + ('.'+right if right else '')
+
+
+def named_range(name):
+    matches = list(CH_RANGE.finditer(name))
+    if len(matches) != 1: return None
+    if any('.' in n for n in matches[0].groups()): return None
+    lo, hi = map(int, matches[0].groups())
+    if 0 <= lo < hi and hi-lo+1 <= MAX_RANGE: return lo, hi
+    return None
+
+
+def named_chapter(name):
+    # Even unsupported or oversized ranges must not accidentally become single chapters.
+    if CH_RANGE.search(name): return None
+    values = {normal_chapter(match[1]) for match in CH_SINGLE.finditer(name)}
+    return next(iter(values)) if len(values)==1 else None
+
+
+def virtual_key(group_key, number):
+    return hashlib.sha256((group_key+':chapter:'+number).encode()).hexdigest()[:16]
+
+
+def chapter_index(names, group_name):
+    """Index naturally sorted page names using explicit chapter markers in paths.
+
+    For an explicitly named integer range, accept purely numeric *folders* only
+    if they cover the entire range, unambiguously, with multiple pages each.
+    Page filenames such as 001.jpg alone never identify a chapter.
+    """
+    declared = named_range(group_name)
+    expected = {str(n) for n in range(declared[0],declared[1]+1)} if declared else set()
+    found, numeric = {}, {}
+    ambiguous = set()
+    for i, name in enumerate(names):
+        parts = PurePosixPath(name).parts
+        labels = {v for part in parts[1:] for v in [named_chapter(PurePosixPath(part).stem if part==parts[-1] else part)] if v is not None}
+        if declared and any(not declared[0] <= float(v) <= declared[1] for v in labels):
+            ambiguous.add(i)
+            continue
+        if len(labels)==1:
+            found.setdefault(next(iter(labels)),[]).append(i)
+        elif labels:
+            ambiguous.add(i)
+        elif expected:
+            # Only folders, or nested numbered archive names, never image basenames.
+            candidates = set()
+            for part in parts[1:-1]:
+                stem = PurePosixPath(part).stem if PurePosixPath(part).suffix.lower() in ARCHIVES else part
+                if re.fullmatch(r'\d{1,5}',stem): candidates.add(normal_chapter(stem))
+            if len(candidates)==1 and next(iter(candidates)) in expected:
+                numeric.setdefault(next(iter(candidates)),[]).append(i)
+    if numeric and not ambiguous and set(found)|set(numeric)==expected and not set(found)&set(numeric) and all(len(v)>=2 for v in numeric.values()) and sum(map(len,found.values()))+sum(map(len,numeric.values()))==len(names):
+        found.update(numeric)
+    complete = bool(found) and sum(map(len,found.values()))==len(names) and (not expected or expected.issubset(found))
+    return {'chapters':found, 'complete':complete}
+
+
+def reading_entries(groups, indexed=None):
+    indexed = indexed or {}
+    entries = {}
+    by_number = {}
+    # Prefer separately packaged chapters over speculative range entries.
+    def add(key, group_key, name, number=None, direct=False):
+        if number is not None:
+            previous = by_number.get(number)
+            if previous and (previous[1] or not direct): return
+            if previous: entries.pop(previous[0],None)
+            by_number[number]=(key,direct)
+        entries[key]={'name':name,'group':group_key,'chapter':None if direct else number}
+    for key, group in groups.items():
+        label=group['name']
+        single=named_chapter(label)
+        declared=named_range(label)
+        if single is not None:
+            add(key,key,'Chapter '+single,single,True)
+            continue
+        record=indexed.get(key)
+        numbers=record['chapters'] if record is not None else ([str(n) for n in range(declared[0],declared[1]+1)] if declared else [])
+        for number in numbers:
+            add(virtual_key(key,number),key,'Chapter '+number,number)
+        # Unknown volume contents stay accessible, and unsplittable or partial
+        # bundles become accessible as a full archive after the first inspection.
+        if (record is None and not declared) or (record is not None and not record['complete']):
+            add(key,key,('Full archive: ' if record is not None else '')+label)
+    return dict(sorted(entries.items(),key=lambda item:natural(item[1]['name'])))
+
+
 def chapter_groups(files):
     groups = []
     loose = {}
@@ -231,7 +330,12 @@ def chapter_groups(files):
         if path.suffix.lower() in ARCHIVES:
             groups.append((path.stem, [(name, size)]))
         elif is_page(name):
-            loose.setdefault(str(path.parent), []).append((name, size))
+            folder=path.parent
+            for ancestor in path.parents:
+                if named_chapter(ancestor.name) is not None:
+                    folder=ancestor
+                    break
+            loose.setdefault(str(folder), []).append((name, size))
     for folder, paths in loose.items():
         groups.append((PurePosixPath(folder).name or 'Pages', sorted(paths, key=lambda a: natural(a[0]))))
     groups.sort(key=lambda a: natural(a[0]))
@@ -328,9 +432,12 @@ class Extractor:
         else:
             raise BridgeError('Unsupported archive. First release supports ZIP/CBZ and loose images only.')
 
-    def result(self):
+    def named_result(self):
         if not self.pages: raise BridgeError('No readable manga images in the selected files.')
-        return [file for _, file in sorted(self.pages, key=lambda a: natural(a[0]))]
+        return sorted(self.pages, key=lambda a: natural(a[0]))
+
+    def result(self):
+        return [file for _, file in self.named_result()]
 
 
 class Companion:
@@ -340,6 +447,7 @@ class Companion:
         self.releases = OrderedDict()
         self.jobs = {}
         self.sessions = OrderedDict()
+        self.indexes = OrderedDict()
         self.torrents = {}
         self.lock = threading.RLock()
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
@@ -404,8 +512,11 @@ class Companion:
         if not groups:
             raise BridgeError('No ZIP/CBZ archives or loose images found. RAR/CBR/PDF are unsupported in 0.1.')
         release=info['release']
-        return {'name':info['name'],'description':'Nyaa release. Each supported archive or image folder is a reading entry. Opening an entry submits its selected files to your Real-Debrid account. Authorized content only.', 'imageUrl':release.get('cover',''),
-                'chapters':[{'name':g['name'],'url':f'nyaa:{rid}:{key}','dateUpload':str(release.get('date',0))} for key,g in reversed(list(groups.items()))]}
+        with self.lock:
+            indexed={key:self.indexes[(rid,key)] for key in groups if (rid,key) in self.indexes}
+        entries=reading_entries(groups,indexed)
+        return {'name':info['name'],'description':'Chapter-first release. Named chapter ranges are expanded; the companion verifies page boundaries when the archive is opened. Unlabelled volumes stay available as full archives. Refresh after an archive is prepared to see discovered chapters. Authorized content only.', 'imageUrl':release.get('cover',''),
+                'chapters':[{'name':entry['name'],'url':f'nyaa:{rid}:{key}','dateUpload':str(release.get('date',0))} for key,entry in reversed(list(entries.items()))]}
 
     def cleanup(self):
         now=time.monotonic()
@@ -421,25 +532,42 @@ class Companion:
         for key in failures[:-32]: self.jobs.pop(key,None)
 
     def start(self,rid,key):
+        meta=self.metadata_for(rid)
         with self.lock:
+            indexed={g:self.indexes[(rid,g)] for g in meta['groups'] if (rid,g) in self.indexes}
+            entry=reading_entries(meta['groups'],indexed).get(key)
+            if entry is None: entry=reading_entries(meta['groups']).get(key)
+            if entry is None and key in meta['groups']: entry={'group':key,'chapter':None}
+            if entry is None: raise BridgeError('Chapter no longer exists. Refresh release details.')
+            group_key=entry['group']
+            chapter=entry['chapter']
+            job_key=(rid,group_key)
             self.cleanup()
-            job=self.jobs.get((rid,key))
+            job=self.jobs.get(job_key)
             if not job:
                 if sum(not f.done() for f in self.jobs.values())>=2: raise BridgeError('Companion is busy preparing other chapters. Try again shortly.',429)
-                job=self.pool.submit(self.prepare,rid,key)
-                self.jobs[(rid,key)]=job
+                job=self.pool.submit(self.prepare,rid,group_key)
+                self.jobs[job_key]=job
         try: session=job.result(timeout=7)
         except concurrent.futures.TimeoutError: return {'status':'pending'}
         except BridgeError:
-            with self.lock: self.jobs.pop((rid,key),None)
+            with self.lock: self.jobs.pop(job_key,None)
             raise
         except Exception:
-            with self.lock: self.jobs.pop((rid,key),None)
+            with self.lock: self.jobs.pop(job_key,None)
             raise BridgeError('Companion could not prepare the chapter. Check the archive and try again.',502) from None
         with self.lock:
             rec=self.sessions.get(session)
             if not rec: raise BridgeError('Reader session expired. Reopen the chapter.')
-            return {'status':'ready','pages':[f'/v1/page/{session}/{i}' for i in range(len(rec['pages']))]}
+            if chapter is None:
+                indices=range(len(rec['pages']))
+            else:
+                indices=rec['index']['chapters'].get(chapter)
+                if not indices:
+                    raise BridgeError('This archive does not have verified pages for Chapter '+chapter+'. Refresh the chapter list to see identified chapters or the full archive.')
+            rec['time']=time.monotonic()
+            self.sessions.move_to_end(session)
+            return {'status':'ready','pages':[f'/v1/page/{session}/{i}' for i in indices]}
 
     def prepare(self,rid,key):
         meta = self.metadata_for(rid)
@@ -490,9 +618,14 @@ class Companion:
                 transferred+=request(url,{'real-debrid.com','.real-debrid.com'},max_bytes=MAX_DOWNLOAD-transferred,output=temp,timeout=40)
                 try: extractor.extract(temp,label)
                 finally: temp.unlink(missing_ok=True)
-            pages=extractor.result()
+            named=extractor.named_result()
+            pages=[file for _,file in named]
+            index=chapter_index([name for name,_ in named],group['name'])
             with self.lock:
-                self.sessions[session]={'folder':folder,'pages':pages,'time':time.monotonic()}
+                self.indexes[(rid,key)]=index
+                self.indexes.move_to_end((rid,key))
+                while len(self.indexes)>500: self.indexes.popitem(last=False)
+                self.sessions[session]={'folder':folder,'pages':pages,'index':index,'time':time.monotonic()}
                 self.cleanup()
             return session
         except Exception:
@@ -548,7 +681,7 @@ class Handler(BaseHTTPRequestHandler):
                     rec['time']=time.monotonic(); app.sessions.move_to_end(m[1]); file=rec['pages'][index]
                     raw=file.read_bytes()
                 self.send_response(200); self.send_header('Content-Type',IMAGES[file.suffix]); self.send_header('Content-Length',str(len(raw))); self.send_header('Cache-Control','private, max-age=300'); self.end_headers(); self.wfile.write(raw); return
-            if method=='GET' and u.path=='/v1/health': return self.reply({'status':'ok','version':'0.1.1'})
+            if method=='GET' and u.path=='/v1/health': return self.reply({'status':'ok','version':'0.2.0'})
             raise BridgeError('Unknown route.',404)
         except BridgeError as e: self.reply({'error':str(e)},e.status)
         except (BrokenPipeError,ConnectionResetError): pass

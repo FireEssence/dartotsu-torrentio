@@ -48,6 +48,51 @@ class Tests(unittest.TestCase):
                 fetch.assert_called_once_with('https://nyaa.si/download/123.torrent',{'nyaa.si'},max_bytes=b.MAX_TORRENT)
             finally:
                 app.pool.shutdown()
+    def test_individual_chapter_entries(self):
+        groups=b.chapter_groups([('Book/Book ch01-10.cbz',25),('Book/Book ch11-20.cbz',25),('Book/Chapter 20.5.cbz',25)])
+        entries=b.reading_entries(groups)
+        self.assertEqual(len(entries),21)
+        self.assertEqual([e['name'] for e in entries.values()],[f'Chapter {n}' for n in range(1,21)]+['Chapter 20.5'])
+        self.assertIsNone(b.named_chapter('Book ch1-300'))
+        self.assertIsNone(b.named_chapter('Book ch1-2.5'))
+    def test_chapter_index_paths_and_no_guess(self):
+        names=['pack.cbz/Chapter 1/1.png','pack.cbz/Chapter 1/2.png','pack.cbz/Chapter 2.cbz/1.png','pack.cbz/Chapter 2.cbz/2.png']
+        result=b.chapter_index(names,'Book ch01-02')
+        self.assertEqual(result,{'chapters':{'1':[0,1],'2':[2,3]},'complete':True})
+        numeric=['pack.cbz/001/1.png','pack.cbz/001/2.png','pack.cbz/002/1.png','pack.cbz/002/2.png']
+        self.assertEqual(b.chapter_index(numeric,'Book ch01-02'),result)
+        flat=['pack.cbz/001.png','pack.cbz/002.png','pack.cbz/003.png','pack.cbz/004.png']
+        self.assertEqual(b.chapter_index(flat,'Book ch01-02'),{'chapters':{},'complete':False})
+        conflict=['pack.cbz/ch01/ch02-p1.png']
+        self.assertEqual(b.chapter_index(conflict,'Book ch01-02')['chapters'],{})
+        groups={'a'*16:{'name':'Book ch01-02'}}
+        self.assertEqual([e['name'] for e in b.reading_entries(groups,{'a'*16:{'chapters':{},'complete':False}}).values()],['Full archive: Book ch01-02'])
+    def test_chapter_selection_shares_prepared_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app=b.Companion('mock-token',tmp)
+            rid='123'; group='c'*16; label='Book ch1-2.cbz'; path='Book/'+label
+            zipped=archive([('Chapter 2/2.png',PNG+b'22'),('Chapter 1/2.png',PNG+b'12'),('Chapter 1/1.png',PNG+b'11'),('Chapter 2/1.png',PNG+b'21')])
+            app.metadata[rid]={'name':'Book','hash':'b'*40,'trackers':[],'release':{},'groups':{group:{'name':'Book ch1-2','files':[(path,len(zipped))],'size':len(zipped)}}}
+            file={'id':7,'path':'/'+path,'bytes':len(zipped),'selected':1}
+            def rd(endpoint,fields=None):
+                if endpoint=='/torrents/addMagnet':return {'id':'ABC'}
+                if endpoint=='/torrents/info/ABC':return {'status':'downloaded','files':[file],'links':['https://real-debrid.com/link']}
+                if endpoint=='/unrestrict/link':return {'download':'https://download.real-debrid.com/file','filename':label}
+                raise AssertionError(endpoint)
+            app.rd=Mock(side_effect=rd)
+            def fetch(url,hosts,**kwargs):
+                Path(kwargs['output']).write_bytes(zipped);return len(zipped)
+            try:
+                details=app.details(rid); self.assertEqual([x['name'] for x in details['chapters']],['Chapter 2','Chapter 1'])
+                with patch.object(b,'request',side_effect=fetch) as download:
+                    first=app.start(rid,b.virtual_key(group,'1'))
+                    second=app.start(rid,b.virtual_key(group,'2'))
+                self.assertEqual(download.call_count,1)
+                rec=next(iter(app.sessions.values()))
+                self.assertEqual([rec['pages'][int(url.rsplit('/',1)[-1])].read_bytes()[-2:] for url in first['pages']],[b'11',b'12'])
+                self.assertEqual([rec['pages'][int(url.rsplit('/',1)[-1])].read_bytes()[-2:] for url in second['pages']],[b'21',b'22'])
+                self.assertEqual(sum(x.args[0]=='/torrents/addMagnet' for x in app.rd.call_args_list),1)
+            finally:app.pool.shutdown()
     def test_match_must_be_unique(self):
         self.assertEqual(b.rd_files({'files':[{'id':5,'path':'/Volume.cbz','bytes':20}]},[('Book/Volume.cbz',20)]),[5])
         with self.assertRaises(b.BridgeError):b.rd_files({'files':[{'id':5,'path':'/Volume.cbz','bytes':21}]},[('Book/Volume.cbz',20)])
